@@ -1,0 +1,95 @@
+name: Build and publish aria2c
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: runtime-aria2c
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'LO-CodeSpace/ShardBrowser-Runtime' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: windows-x86_64 }
+          - { runner: ubuntu-24.04, target: linux-x86_64 }
+          - { runner: macos-15, target: darwin-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install the build-only cross compiler
+        if: matrix.target == 'windows-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64-posix
+      - run: node scripts/pack-aria2.mjs output '${{ matrix.target }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aria2c-${{ matrix.target }}
+          path: output/*
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: windows-x86_64 }
+          - { runner: ubuntu-24.04, target: linux-x86_64 }
+          - { runner: macos-15, target: darwin-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: aria2c-${{ matrix.target }}
+      - name: Verify and start the exact archive binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = Get-Content 'aria2c-${{ matrix.target }}.json' -Raw | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $meta.file).Hash -ne $meta.sha256) { throw 'Unexpected archive SHA-256' }
+          if ((Get-Item -LiteralPath $meta.file).Length -ne $meta.bytes) { throw 'Unexpected archive size' }
+          Expand-Archive -LiteralPath $meta.file -DestinationPath unpacked
+          $exe = if ($IsWindows) { './unpacked/aria2c.exe' } else { './unpacked/aria2c' }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $meta.executable_sha256) { throw 'Unexpected executable SHA-256' }
+          if (!$IsWindows) { chmod +x $exe }
+          $version = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -notmatch '^aria2 version 1\.37\.0\b') { throw 'Could not start the packaged aria2c' }
+
+  release:
+    needs: smoke
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: aria2c-*
+          path: output
+          merge-multiple: true
+      - name: Stage, verify and publish the runtime attachments
+        run: |
+          set -euo pipefail
+          tag=aria2c-v1.37.0
+          cd output
+          test "$(find . -type f | wc -l)" -eq 6
+          sha256sum -- *.json *.zip > SHA256SUMS.txt
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
+            --title "aria2c 1.37.0" --notes 'Loopback-only builds from the pinned official aria2 source.' \
+            *.json *.zip SHA256SUMS.txt
+          cd ..
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --dir verified
+          cmp output/SHA256SUMS.txt verified/SHA256SUMS.txt
+          (cd verified && sha256sum --strict --check SHA256SUMS.txt)
+          gh release edit "$tag" -R "$GITHUB_REPOSITORY" --draft=false --latest
