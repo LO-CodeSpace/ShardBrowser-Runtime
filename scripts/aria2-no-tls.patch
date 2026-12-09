@@ -1,0 +1,9 @@
+--- a/src/Platform.cc
++++ b/src/Platform.cc
+@@ -199,4 +199,6 @@
+   initialized_ = false;
+
++#ifdef ENABLE_SSL
+   SocketCore::setClientTLSContext(nullptr);
+   SocketCore::setServerTLSContext(nullptr);
++#endif
