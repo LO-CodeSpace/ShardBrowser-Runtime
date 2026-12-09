@@ -55,7 +55,7 @@ try {
   };
   const patch = join(packageRoot, basename(NO_TLS_PATCH));
   writeFileSync(patch, readFileSync(NO_TLS_PATCH, "utf8").replaceAll("\r\n", "\n"));
-  run("patch", ["-p1", "-i", patch], tree);
+  run("git", ["apply", "--unidiff-zero", patch], tree);
   run("./configure", [
     ...(windows ? ["--host=x86_64-w64-mingw32", "--without-wintls"] : []),
     "--disable-bittorrent", "--disable-metalink", "--disable-nls", "--disable-websocket",
